@@ -1,0 +1,4 @@
+Package {
+    name: "jp"
+    ffi: Ffi { symbols: ["jp_*", "@indirect"] }
+}

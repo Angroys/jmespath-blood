@@ -1,0 +1,744 @@
+/// The lexer and the precedence-climbing parser.
+namespace jp
+
+/// `val` is 1 + the number of the token's value among the constants, or 0 for a token that always looks the same.
+@derive(Copy)
+pub struct Tok { ty: u32, val: u32, start: u64, end: u64 }
+
+const T_EOF: u32 = 0
+const T_UNQUOTED: u32 = 1
+const T_QUOTED: u32 = 2
+const T_LITERAL: u32 = 3
+const T_RBRACKET: u32 = 4
+const T_RPAREN: u32 = 5
+const T_COMMA: u32 = 6
+const T_RBRACE: u32 = 7
+const T_NUMBER: u32 = 8
+const T_CURRENT: u32 = 9
+const T_EXPREF: u32 = 10
+const T_COLON: u32 = 11
+const T_PIPE: u32 = 12
+const T_OR: u32 = 13
+const T_AND: u32 = 14
+const T_EQ: u32 = 15
+const T_GT: u32 = 16
+const T_LT: u32 = 17
+const T_GTE: u32 = 18
+const T_LTE: u32 = 19
+const T_NE: u32 = 20
+const T_FLATTEN: u32 = 21
+const T_STAR: u32 = 22
+const T_FILTER: u32 = 23
+const T_DOT: u32 = 24
+const T_NOT: u32 = 25
+const T_LBRACE: u32 = 26
+const T_LBRACKET: u32 = 27
+const T_LPAREN: u32 = 28
+
+/// How strongly each token binds to what is on its left.
+const POWER: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 5, 5, 5, 5, 5, 5, 9, 20, 21, 40, 45, 50, 55, 60]
+/// Tokens that bind less than this end a projection.
+const PROJECTION_STOP: u8 = 10
+
+const END: u32 = 0xFFFF_FFFF
+
+/// Where the lexer is. As in the original, `pos` stays on the last character at the end, where `cur` is `END`.
+priv struct Lex { text: u64, len: u64, pos: u64, cur: u32 }
+
+priv fn char_at(l: Lex, i: u64) -> u32 needs { std.Unsafe } {
+    if i < l.len { std.ffi.Ptr.from_raw<u32>(l.text).read_at(i) } else { END }
+}
+priv fn step_char(mut l: Lex) -> u32 needs { std.Unsafe } {
+    if l.pos + 1 >= l.len { l.cur = END } else {
+        l.pos += 1
+        l.cur = char_at(l, l.pos)
+    }
+    l.cur
+}
+priv fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+priv fn letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+/// Raises `LexerError(pos, value, message)`; takes over value and message. `expr` is 0 outside the parser.
+priv fn lex_error(a: Api, expr: u64, pos: u64, value: u64, message: u64) -> bool needs { Py, std.Unsafe } {
+    if value != 0 && message != 0 {
+        let p = int(a, pos)
+        let e = Py.vcall(a.vcall, a.x_lexer, [p, value, message], 3, 0)
+        drop_ref(a, p)
+        if e != 0 && expr != 0 { let _ = Py.i3(a.set_attr, e, a.s_expression, expr) }
+        let _ = throw(a, e)
+    }
+    drop_ref(a, value)
+    drop_ref(a, message)
+    false
+}
+
+/// Goes to just after the closing delimiter. Returns the position of the delimiter, or `None` if there is none.
+priv fn until(mut l: Lex, delim: u32, mut escapes: bool) -> Option<u64> needs { std.Unsafe } {
+    let _ = step_char(mut l)
+    while l.cur != delim {
+        if l.cur == '\\' {
+            escapes = true
+            let _ = step_char(mut l)
+        }
+        if l.cur == END { return .None }
+        let _ = step_char(mut l)
+    }
+    let end = l.pos
+    let _ = step_char(mut l)
+    .Some(end)
+}
+
+/// A whole number of at most 18 digits in `from..to`.
+priv fn short_int(l: Lex, from: u64, to: u64) -> Option<i64> needs { std.Unsafe } {
+    let neg = char_at(l, from) == '-'
+    let i = if neg { from + 1 } else { from }
+    if i >= to || to - i > 18 { return .None }
+    let n = 0i64
+    while i < to {
+        let c = char_at(l, i)
+        if !digit(c) { return .None }
+        n = n * 10 + (c - '0').to_i64()
+        i += 1
+    }
+    .Some(if neg { - n } else { n })
+}
+
+/// The value of common JSON that needs no decoder; 0 for the rest (never an exception).
+priv fn easy_json(a: Api, l: Lex, expr: u64, from: u64, to: u64) -> u64 needs { Py, std.Unsafe } {
+    if from >= to { return 0 }
+    let c = char_at(l, from)
+    if c == '"' {
+        if to - from < 2 || char_at(l, to - 1) != '"' { return 0 }
+        for i in from + 1..to - 1 {
+            let x = char_at(l, i)
+            if x < 32 || x == '"' || x == '\\' { return 0 }
+        }
+        return Py.o3(a.str_sub, expr, from + 1, to - 1)
+    }
+    if digit(c) || c == '-' {
+        let first = if c == '-' { from + 1 } else { from }
+        if char_at(l, first) == '0' && to - first > 1 { return 0 }
+        // `-0` is the integer 0 for the decoder too.
+        if short_int(l, from, to) is .Some(n) { return int(a, n.to_u64()) }
+        return 0
+    }
+    if spells(l, from, to, "true") { return own(a, a.true_) }
+    if spells(l, from, to, "false") { return own(a, a.false_) }
+    if spells(l, from, to, "null") { return none(a) }
+    0
+}
+priv fn spells(l: Lex, from: u64, to: u64, word: str) -> bool needs { std.Unsafe } {
+    if to - from != word.len() { return false }
+    for i in 0..word.len() { if char_at(l, from + i) != word.byte(i) { return false } }
+    true
+}
+
+/// The text from `start` to the end of the expression.
+priv fn rest(a: Api, l: Lex, expr: u64, start: u64) -> u64 needs { Py } { Py.o3(a.str_sub, expr, start, l.len) }
+
+/// A JSON value between backticks. Text that is not JSON counts as a string, with a deprecation warning.
+priv fn literal(a: Api, mut l: Lex, text: u64, expr: u64) -> u64 needs { Py, std.Unsafe } {
+    let start = l.pos
+    let escapes = false
+    let .Some(end) = until(mut l, '`', mut escapes) else {
+        let _ = lex_error(a, expr, start, rest(a, l, text, start), fmt1(a, a.m_unclosed, a.s_tick))
+        return 0
+    }
+    if !escapes {
+        let v = easy_json(a, l, text, start + 1, end)
+        if v != 0 { return v }
+        if failed(a) { return 0 }
+    }
+    let lexeme = Py.o3(a.str_sub, text, start + 1, end)
+    if escapes && lexeme != 0 {
+        let s = Py.o4(a.str_replace, lexeme, a.s_bs_tick, a.s_tick, std.u64.MAX)
+        drop_ref(a, lexeme)
+        lexeme = s
+    }
+    if lexeme == 0 { return 0 }
+    let v = Py.o2(a.call1, a.f_loads, lexeme)
+    if v == 0 && caught(a, a.e_value) {
+        let left = method0(a, lexeme, a.s_lstrip)
+        let open = if left == 0 { 0 } else { Py.o2(a.str_concat, a.s_dquote, left) }
+        let whole = if open == 0 { 0 } else { Py.o2(a.str_concat, open, a.s_dquote) }
+        if whole != 0 {
+            v = Py.o2(a.call1, a.f_loads, whole)
+            if v != 0 {
+                let size = 0i64
+                if Py.i3(a.err_warn, a.e_warning, Py.utf8(a.str_utf8, a.m_deprecated, mut size), 1) != 0 {
+                    drop_ref(a, v)
+                    v = 0
+                }
+            } else if caught(a, a.e_value) {
+                let _ = lex_error(a, expr, start, rest(a, l, text, start), fmt1(a, a.m_bad_token, lexeme))
+            }
+        }
+        drop_ref(a, left)
+        drop_ref(a, open)
+        drop_ref(a, whole)
+    }
+    drop_ref(a, lexeme)
+    v
+}
+
+/// A name between double quotes, with JSON's escapes.
+priv fn quoted(a: Api, mut l: Lex, text: u64, expr: u64) -> u64 needs { Py, std.Unsafe } {
+    let start = l.pos
+    let escapes = false
+    let .Some(end) = until(mut l, '"', mut escapes) else {
+        let _ = lex_error(a, expr, start, rest(a, l, text, start), fmt1(a, a.m_unclosed, a.s_dquote))
+        return 0
+    }
+    if !escapes {
+        let v = easy_json(a, l, text, start, end + 1)
+        if v != 0 || failed(a) { return v }
+    }
+    let lexeme = Py.o3(a.str_sub, text, start, end + 1)
+    if lexeme == 0 { return 0 }
+    let v = Py.o2(a.call1, a.f_loads, lexeme)
+    if v != 0 || Py.i1(a.err_matches, a.e_value) != 1 {
+        drop_ref(a, lexeme)
+        return v
+    }
+    // The decoder's message up to the first colon.
+    let t = 0u64
+    let e = 0u64
+    let tb = 0u64
+    Py.errs(a.err_fetch, mut t, mut e, mut tb)
+    Py.errs(a.err_norm, mut t, mut e, mut tb)
+    let message = Py.o1(a.str_of, e)
+    drop_ref(a, t)
+    drop_ref(a, e)
+    drop_ref(a, tb)
+    if message != 0 {
+        let size = Py.o1(a.str_len, message)
+        let colon = Py.tail(a.str_find, message, a.s_colon, 0, size.to_i64(), 1)
+        if colon >= 0 {
+            let short = Py.o3(a.str_sub, message, 0, colon.to_u64())
+            drop_ref(a, message)
+            message = short
+        }
+    }
+    let _ = lex_error(a, expr, start, lexeme, message)
+    0
+}
+
+/// Splits an expression into tokens; false with a Python exception set. `expr` is what a `LexerError` gets as its
+/// expression, or 0. The tokens before the error stay in `toks`.
+priv fn lex(a: Api, source: u64, expr: u64, vals: u64, mut toks: Vec<Tok>) -> bool needs { Py, std.Unsafe } {
+    let truth = Py.i1(a.is_true, source)
+    if truth < 0 { return false }
+    if truth == 0 {
+        let _ = throw(a, Py.o1(a.call0, a.x_empty))
+        return false
+    }
+    let text = 0u64
+    if Py.i2(a.is_instance, source, a.t_str) == 1 { text = own(a, source) } else {
+        // Anything else is a sequence of characters.
+        let chars = Py.o1(a.seq_list, source)
+        if chars == 0 { return false }
+        for i in 0..count(chars) {
+            let c = item(chars, i)
+            if ty(c) != a.t_str || Py.o1(a.str_len, c) != 1 {
+                let _ = lex_error(a, expr, i, own(a, c), fmt1(a, a.m_unknown_tok, c))
+                drop_ref(a, chars)
+                return false
+            }
+        }
+        text = Py.o2(a.str_join, a.empty_str, chars)
+        drop_ref(a, chars)
+        if text == 0 { return false }
+    }
+    let l = Lex { text: Py.o1(a.str_ucs4, text), len: Py.o1(a.str_len, text), pos: 0, cur: END }
+    if l.text == 0 {
+        drop_ref(a, text)
+        return false
+    }
+    l.cur = char_at(l, 0)
+    let good = true
+    while good && l.cur != END { good = token(a, mut l, text, expr, vals, mut toks) }
+    if good { toks.push(Tok { ty: T_EOF, val: 0, start: l.len, end: l.len }) }
+    Py.v1(a.mem_free, l.text)
+    drop_ref(a, text)
+    good
+}
+
+/// Adds an owned value to the constants and returns its `val`; 0 if there is no value.
+priv fn keep(a: Api, vals: u64, v: u64) -> u32 needs { Py, std.Unsafe } {
+    if v == 0 || !put(a, vals, v) { return 0 }
+    count(vals).to_u32()
+}
+
+priv fn token(a: Api, mut l: Lex, text: u64, expr: u64, vals: u64, mut toks: Vec<Tok>) -> bool needs { Py, std.Unsafe } {
+    let start = l.pos
+    let c = l.cur
+    if letter(c) {
+        let size = 1u64
+        loop {
+            let x = step_char(mut l)
+            if !(letter(x) || digit(x)) { break }
+            size += 1
+        }
+        let v = keep(a, vals, Py.o3(a.str_sub, text, start, start + size))
+        if v == 0 { return false }
+        toks.push(Tok { ty: T_UNQUOTED, val: v, start, end: start + size })
+        return true
+    }
+    if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+        let _ = step_char(mut l)
+        return true
+    }
+    let one = END
+    if c == '.' { one = T_DOT }
+    else if c == '*' { one = T_STAR }
+    else if c == ']' { one = T_RBRACKET }
+    else if c == ',' { one = T_COMMA }
+    else if c == ':' { one = T_COLON }
+    else if c == '@' { one = T_CURRENT }
+    else if c == '(' { one = T_LPAREN }
+    else if c == ')' { one = T_RPAREN }
+    else if c == '{' { one = T_LBRACE }
+    else if c == '}' { one = T_RBRACE }
+    if one != END {
+        let _ = step_char(mut l)
+        toks.push(Tok { ty: one, val: 0, start, end: start + 1 })
+        return true
+    }
+    if c == '[' {
+        let next = step_char(mut l)
+        if next == ']' || next == '?' {
+            let _ = step_char(mut l)
+            toks.push(Tok { ty: if next == ']' { T_FLATTEN } else { T_FILTER }, val: 0, start, end: start + 2 })
+        } else { toks.push(Tok { ty: T_LBRACKET, val: 0, start, end: start + 1 }) }
+        return true
+    }
+    if c == '|' || c == '&' || c == '<' || c == '>' || c == '!' {
+        let next = step_char(mut l)
+        let (double, single) = if c == '|' { (T_OR, T_PIPE) }
+            else if c == '&' { (T_AND, T_EXPREF) }
+            else if c == '<' { (T_LTE, T_LT) }
+            else if c == '>' { (T_GTE, T_GT) }
+            else { (T_NE, T_NOT) }
+        let second: u32 = if c == '|' || c == '&' { c } else { '=' }
+        if next == second {
+            let _ = step_char(mut l)
+            toks.push(Tok { ty: double, val: 0, start, end: start + 1 })
+        } else { toks.push(Tok { ty: single, val: 0, start, end: start }) }
+        return true
+    }
+    if c == '\'' {
+        let escapes = false
+        let .Some(end) = until(mut l, '\'', mut escapes) else {
+            return lex_error(a, expr, start, rest(a, l, text, start), fmt1(a, a.m_unclosed, a.s_quote))
+        }
+        let s = Py.o3(a.str_sub, text, start + 1, end)
+        if escapes && s != 0 {
+            let r = Py.o4(a.str_replace, s, a.s_bs_quote, a.s_quote, std.u64.MAX)
+            drop_ref(a, s)
+            s = r
+        }
+        let v = keep(a, vals, s)
+        toks.push(Tok { ty: T_LITERAL, val: v, start, end: l.pos - start })
+        return v != 0
+    }
+    if c == '`' || c == '"' {
+        let v = keep(a, vals, if c == '`' { literal(a, mut l, text, expr) } else { quoted(a, mut l, text, expr) })
+        if v == 0 { return false }
+        toks.push(Tok { ty: if c == '`' { T_LITERAL } else { T_QUOTED }, val: v, start, end: l.pos - start })
+        return true
+    }
+    if digit(c) || c == '-' {
+        let size = 1u64
+        while digit(step_char(mut l)) { size += 1 }
+        if c == '-' && size == 1 {
+            return lex_error(a, expr, start, own(a, a.s_dash), fmt1(a, a.m_unknown_tok_q, a.s_dash))
+        }
+        let n = 0u64
+        if short_int(l, start, start + size) is .Some(x) { n = int(a, x.to_u64()) } else {
+            let s = Py.o3(a.str_sub, text, start, start + size)
+            if s != 0 { n = Py.from_text(a.long_str, s, 10) }
+            drop_ref(a, s)
+        }
+        let v = keep(a, vals, n)
+        if v == 0 { return false }
+        toks.push(Tok { ty: T_NUMBER, val: v, start, end: start + size })
+        return true
+    }
+    if c == '=' {
+        if step_char(mut l) == '=' {
+            toks.push(Tok { ty: T_EQ, val: 0, start: l.pos - 1, end: l.pos })
+            let _ = step_char(mut l)
+            return true
+        }
+        let one_eq = Py.text(a.str_new, "=", 1)
+        return lex_error(a, expr, start, one_eq, own(a, a.m_unknown_eq))
+    }
+    let x = Py.o3(a.str_sub, text, start, start + 1)
+    if x == 0 { return false }
+    let message = fmt1(a, a.m_unknown_tok, x)
+    lex_error(a, expr, start, x, message)
+}
+
+/// The value of a token as a borrowed object.
+priv fn tok_value(a: Api, vals: u64, t: Tok) -> u64 needs { std.Unsafe } {
+    if t.val != 0 { item(vals, (t.val - 1).to_u64()) } else { titem(a, a.tok_vals, t.ty.to_u64()) }
+}
+
+/// Node functions return 0 with a Python exception set.
+priv struct Parser { toks: Vec<Tok>, i: u64, nodes: Vec<Node>, vals: u64, expr: u64, limit: u64 }
+
+priv fn add(mut p: Parser, kind: u32, val: u32) -> u32 {
+    p.nodes.push(Node { kind, val, first: 0, last: 0, next: 0, n: 0, num: 0 })
+    (p.nodes.len() - 1).to_u32()
+}
+priv fn link(mut p: Parser, parent: u32, child: u32) {
+    let last = p.nodes[parent.to_u64()].last
+    if last == 0 { p.nodes[parent.to_u64()].first = child } else { p.nodes[last.to_u64()].next = child }
+    p.nodes[parent.to_u64()].last = child
+    p.nodes[parent.to_u64()].n += 1
+}
+/// A node with one or two children; 0 if a child is missing.
+priv fn node1(mut p: Parser, kind: u32, x: u32) -> u32 {
+    if x == 0 { return 0 }
+    let n = add(mut p, kind, 0)
+    link(mut p, n, x)
+    n
+}
+priv fn node2(mut p: Parser, kind: u32, x: u32, y: u32) -> u32 {
+    if y == 0 { return 0 }
+    let n = node1(mut p, kind, x)
+    link(mut p, n, y)
+    n
+}
+
+priv fn cur(p: Parser) -> u32 { p.toks[p.i].ty }
+
+/// Raises `ParseError(start, value, type, message)`; takes over the message.
+priv fn parse_error(a: Api, p: Parser, start: u64, t: Tok, message: u64) -> u32 needs { Py, std.Unsafe } {
+    if message == 0 { return 0 }
+    let s = int(a, start)
+    let e = Py.vcall(a.vcall, a.x_parse, [s, tok_value(a, p.vals, t), titem(a, a.tok_types, t.ty.to_u64()), message], 4, 0)
+    drop_ref(a, s)
+    drop_ref(a, message)
+    if e != 0 { let _ = Py.i3(a.set_attr, e, a.s_expression, p.expr) }
+    let _ = throw(a, e)
+    0
+}
+priv fn incomplete(a: Api, p: Parser, t: Tok) -> u32 needs { Py, std.Unsafe } {
+    let s = int(a, t.start)
+    let e = Py.vcall(a.vcall, a.x_incomplete, [s, tok_value(a, p.vals, t), titem(a, a.tok_types, t.ty.to_u64())], 3, 0)
+    drop_ref(a, s)
+    if e != 0 {
+        let r = method(a, e, a.s_set_expression, [p.expr])
+        if r == 0 {
+            drop_ref(a, e)
+            return 0
+        }
+        drop_ref(a, r)
+    }
+    let _ = throw(a, e)
+    0
+}
+priv fn bad_token(a: Api, p: Parser, message: u64) -> u32 needs { Py, std.Unsafe } {
+    let t = p.toks[p.i]
+    parse_error(a, p, t.start, t, own(a, message))
+}
+/// The current token is not the `wanted` one, a type name or a list of them.
+priv fn unexpected(a: Api, p: Parser, wanted: u64) -> u32 needs { Py, std.Unsafe } {
+    let t = p.toks[p.i]
+    if t.ty == T_EOF { return incomplete(a, p, t) }
+    parse_error(a, p, t.start, t, fmt2(a, a.m_expecting, wanted, titem(a, a.tok_types, t.ty.to_u64())))
+}
+priv fn accept(a: Api, mut p: Parser, want: u32) -> bool needs { Py, std.Unsafe } {
+    if cur(p) != want {
+        let _ = unexpected(a, p, titem(a, a.tok_types, want.to_u64()))
+        return false
+    }
+    p.i += 1
+    true
+}
+
+/// `d` counts the frames the original would be deep, so that its recursion limit applies about as early.
+priv fn expression(a: Api, mut p: Parser, power: u8, d: u64) -> u32 needs { Py, std.Unsafe } {
+    if d > p.limit { return too_deep(a).to_u32() }
+    let t = p.toks[p.i]
+    p.i += 1
+    let left = prefix(a, mut p, t, d)
+    while left != 0 {
+        let next = cur(p)
+        if power >= POWER[next.to_u64()] { break }
+        left = infix(a, mut p, left, next, d)
+    }
+    left
+}
+
+priv fn prefix(a: Api, mut p: Parser, t: Tok, d: u64) -> u32 needs { Py, std.Unsafe } {
+    if t.ty == T_UNQUOTED { return add(mut p, FIELD, t.val) }
+    if t.ty == T_LITERAL { return add(mut p, LITERAL, t.val) }
+    if t.ty == T_CURRENT { return add(mut p, CURRENT, 0) }
+    if t.ty == T_QUOTED {
+        if cur(p) == T_LPAREN { return parse_error(a, p, 0, p.toks[p.i], own(a, a.m_quoted_fn)) }
+        return add(mut p, FIELD, t.val)
+    }
+    if t.ty == T_STAR {
+        let left = add(mut p, IDENTITY, 0)
+        let right = if cur(p) == T_RBRACKET { add(mut p, IDENTITY, 0) } else { projected(a, mut p, POWER[22], d + 2) }
+        return node2(mut p, VALUE_PROJ, left, right)
+    }
+    if t.ty == T_FILTER {
+        let left = add(mut p, IDENTITY, 0)
+        return filter(a, mut p, left, d + 1)
+    }
+    if t.ty == T_LBRACE { return pairs(a, mut p, d + 2) }
+    if t.ty == T_LPAREN {
+        let e = expression(a, mut p, 0, d + 2)
+        return if e != 0 && accept(a, mut p, T_RPAREN) { e } else { 0 }
+    }
+    if t.ty == T_FLATTEN {
+        let left = add(mut p, IDENTITY, 0)
+        return flatten(a, mut p, left, d)
+    }
+    if t.ty == T_NOT {
+        let e = expression(a, mut p, POWER[25], d + 2)
+        return node1(mut p, NOT, e)
+    }
+    if t.ty == T_EXPREF {
+        let e = expression(a, mut p, POWER[10], d + 2)
+        return node1(mut p, EXPREF, e)
+    }
+    if t.ty == T_LBRACKET {
+        let next = cur(p)
+        if next == T_NUMBER || next == T_COLON {
+            let right = index(a, mut p)
+            if right == 0 { return 0 }
+            let left = add(mut p, IDENTITY, 0)
+            return indexed(a, mut p, left, right, d + 2)
+        }
+        if next == T_STAR && p.toks[p.i + 1].ty == T_RBRACKET {
+            p.i += 2
+            let right = projected(a, mut p, POWER[22], d + 2)
+            let left = add(mut p, IDENTITY, 0)
+            return node2(mut p, PROJECTION, left, right)
+        }
+        return items(a, mut p, d + 2)
+    }
+    if t.ty == T_EOF { return incomplete(a, p, t) }
+    parse_error(a, p, t.start, t, own(a, a.m_invalid))
+}
+
+priv fn infix(a: Api, mut p: Parser, left: u32, op: u32, d: u64) -> u32 needs { Py, std.Unsafe } {
+    if op == T_STAR || op == T_NOT || op == T_LBRACE { return bad_token(a, p, a.m_invalid) }
+    p.i += 1
+    let kind = p.nodes[left.to_u64()].kind
+    if op == T_DOT {
+        if cur(p) == T_STAR {
+            p.i += 1
+            let right = projected(a, mut p, POWER[24], d + 2)
+            return node2(mut p, VALUE_PROJ, left, right)
+        }
+        let right = after_dot(a, mut p, POWER[24], d + 2)
+        if right == 0 { return 0 }
+        if kind == SUBEXPR {
+            link(mut p, left, right)
+            return left
+        }
+        return node2(mut p, SUBEXPR, left, right)
+    }
+    if op == T_PIPE || op == T_OR || op == T_AND {
+        let right = expression(a, mut p, POWER[op.to_u64()], d + 2)
+        return node2(mut p, if op == T_PIPE { PIPE } else if op == T_OR { OR } else { AND }, left, right)
+    }
+    if op == T_LPAREN {
+        if kind != FIELD {
+            let t = p.toks[p.i - 2]
+            return parse_error(a, p, t.start, t, fmt1(a, a.m_bad_fn, tok_value(a, p.vals, t)))
+        }
+        let val = p.nodes[left.to_u64()].val
+        let f = add(mut p, FUNCTION, val)
+        p.nodes[f.to_u64()].num = function_number(a, item(p.vals, (val - 1).to_u64()))
+        while cur(p) != T_RPAREN {
+            let e = expression(a, mut p, 0, d + 2)
+            if e == 0 { return 0 }
+            if cur(p) == T_COMMA { p.i += 1 }
+            link(mut p, f, e)
+        }
+        p.i += 1
+        return f
+    }
+    if op == T_FILTER { return filter(a, mut p, left, d) }
+    if op == T_FLATTEN { return flatten(a, mut p, left, d) }
+    if op == T_LBRACKET {
+        let next = cur(p)
+        if next == T_NUMBER || next == T_COLON {
+            let right = index(a, mut p)
+            if right == 0 { return 0 }
+            if kind == INDEX_EXPR {
+                link(mut p, left, right)
+                return left
+            }
+            return indexed(a, mut p, left, right, d + 2)
+        }
+        if !accept(a, mut p, T_STAR) || !accept(a, mut p, T_RBRACKET) { return 0 }
+        let right = projected(a, mut p, POWER[22], d + 2)
+        return node2(mut p, PROJECTION, left, right)
+    }
+    // What is left are the comparators.
+    let right = expression(a, mut p, POWER[op.to_u64()], d + 3)
+    let n = node2(mut p, COMPARATOR, left, right)
+    if n != 0 { p.nodes[n.to_u64()].num = comparator_number(op) }
+    n
+}
+
+/// The place in the list of comparators: eq, ne, lt, gt, lte, gte.
+priv fn comparator_number(op: u32) -> i64 {
+    if op == T_EQ { 0 } else if op == T_NE { 1 } else if op == T_LT { 2 } else if op == T_GT { 3 } else if op == T_LTE { 4 } else { 5 }
+}
+
+priv fn flatten(a: Api, mut p: Parser, left: u32, d: u64) -> u32 needs { Py, std.Unsafe } {
+    let l = node1(mut p, FLATTEN, left)
+    let right = projected(a, mut p, POWER[21], d + 2)
+    node2(mut p, PROJECTION, l, right)
+}
+
+priv fn filter(a: Api, mut p: Parser, left: u32, d: u64) -> u32 needs { Py, std.Unsafe } {
+    let condition = expression(a, mut p, 0, d + 2)
+    if condition == 0 || !accept(a, mut p, T_RBRACKET) { return 0 }
+    let right = if cur(p) == T_FLATTEN { add(mut p, IDENTITY, 0) } else { projected(a, mut p, POWER[23], d + 2) }
+    let n = node2(mut p, FILTER, left, right)
+    if n != 0 { link(mut p, n, condition) }
+    n
+}
+
+/// `[number]` or a slice, from after the bracket.
+priv fn index(a: Api, mut p: Parser) -> u32 needs { Py, std.Unsafe } {
+    let t = p.toks[p.i]
+    if t.ty != T_COLON && p.toks[p.i + 1].ty != T_COLON {
+        let n = add(mut p, INDEX, t.val)
+        if small(a, tok_value(a, p.vals, t)) is .Some(x) {
+            p.nodes[n.to_u64()].num = x
+            p.nodes[n.to_u64()].n = 1
+        }
+        p.i += 1
+        return if accept(a, mut p, T_RBRACKET) { n } else { 0 }
+    }
+    let parts: [u32; 3] = [0, 0, 0]
+    let k = 0u64
+    while cur(p) != T_RBRACKET && k < 3 {
+        let x = p.toks[p.i]
+        if x.ty == T_COLON {
+            k += 1
+            if k == 3 { return bad_token(a, p, a.m_syntax) }
+        } else if x.ty == T_NUMBER { parts[k] = x.val }
+        else { return bad_token(a, p, a.m_syntax) }
+        p.i += 1
+    }
+    if !accept(a, mut p, T_RBRACKET) { return 0 }
+    let n = add(mut p, SLICE, parts[0])
+    p.nodes[n.to_u64()].first = parts[1]
+    p.nodes[n.to_u64()].last = parts[2]
+    n
+}
+
+/// A slice starts a projection, an index does not.
+priv fn indexed(a: Api, mut p: Parser, left: u32, right: u32, d: u64) -> u32 needs { Py, std.Unsafe } {
+    let slice = p.nodes[right.to_u64()].kind == SLICE
+    let n = node2(mut p, INDEX_EXPR, left, right)
+    if !slice { return n }
+    let after = projected(a, mut p, POWER[22], d + 1)
+    node2(mut p, PROJECTION, n, after)
+}
+
+/// `[a, b]` from after the bracket.
+priv fn items(a: Api, mut p: Parser, d: u64) -> u32 needs { Py, std.Unsafe } {
+    let list = add(mut p, MULTI_LIST, 0)
+    loop {
+        let e = expression(a, mut p, 0, d + 1)
+        if e == 0 { return 0 }
+        link(mut p, list, e)
+        if cur(p) == T_RBRACKET { break }
+        if !accept(a, mut p, T_COMMA) { return 0 }
+    }
+    p.i += 1
+    list
+}
+
+/// `{a: b, c: d}` from after the brace.
+priv fn pairs(a: Api, mut p: Parser, d: u64) -> u32 needs { Py, std.Unsafe } {
+    let dict = add(mut p, MULTI_DICT, 0)
+    loop {
+        let key = p.toks[p.i]
+        if key.ty != T_QUOTED && key.ty != T_UNQUOTED { return unexpected(a, p, a.l_key) }
+        p.i += 1
+        if !accept(a, mut p, T_COLON) { return 0 }
+        let e = expression(a, mut p, 0, d + 1)
+        let pair = node1(mut p, KEY_VAL, e)
+        if pair == 0 { return 0 }
+        p.nodes[pair.to_u64()].val = key.val
+        link(mut p, dict, pair)
+        if cur(p) == T_COMMA { p.i += 1 }
+        else if cur(p) == T_RBRACE { break }
+    }
+    p.i += 1
+    dict
+}
+
+/// What a projection does with each item.
+priv fn projected(a: Api, mut p: Parser, power: u8, d: u64) -> u32 needs { Py, std.Unsafe } {
+    let next = cur(p)
+    if POWER[next.to_u64()] < PROJECTION_STOP { return add(mut p, IDENTITY, 0) }
+    if next == T_LBRACKET || next == T_FILTER { return expression(a, mut p, power, d + 1) }
+    if next == T_DOT {
+        p.i += 1
+        return after_dot(a, mut p, power, d + 1)
+    }
+    bad_token(a, p, a.m_syntax)
+}
+
+priv fn after_dot(a: Api, mut p: Parser, power: u8, d: u64) -> u32 needs { Py, std.Unsafe } {
+    let t = p.toks[p.i]
+    if t.ty == T_QUOTED || t.ty == T_UNQUOTED || t.ty == T_STAR { return expression(a, mut p, power, d + 1) }
+    if t.ty == T_LBRACKET {
+        p.i += 1
+        return items(a, mut p, d + 1)
+    }
+    if t.ty == T_LBRACE {
+        p.i += 1
+        return pairs(a, mut p, d + 1)
+    }
+    parse_error(a, p, t.start, t, fmt2(a, a.m_expecting, a.l_dot, titem(a, a.tok_types, t.ty.to_u64())))
+}
+
+/// The number of a built-in function, or -1.
+priv fn function_number(a: Api, name: u64) -> i64 needs { Py, std.Unsafe } {
+    let n = Py.o2(a.dict_get, a.fn_ids, name)
+    if n == 0 {
+        Py.v0(a.err_clear)
+        return -1
+    }
+    small(a, n) ?? -1
+}
+
+/// Lexes and parses an expression into a program.
+priv fn compile(a: Api, expr: u64) -> u64 needs { Py, std.Unsafe } {
+    let vals = Py.o1(a.list_new, 0)
+    if vals == 0 { return 0 }
+    let toks: Vec<Tok> = []
+    let r = 0u64
+    if lex(a, expr, expr, vals, mut toks) {
+        let nodes: Vec<Node> = Vec.with_capacity(toks.len() + 2)
+        nodes.push(Node { kind: IDENTITY, val: 0, first: 0, last: 0, next: 0, n: 0, num: 0 })
+        let p = Parser { toks: move toks, i: 0, nodes: move nodes, vals, expr, limit: limit(a) }
+        let root = expression(a, mut p, 0, 6)
+        if root != 0 {
+            let t = p.toks[p.i]
+            if t.ty != T_EOF {
+                let _ = parse_error(a, p, t.start, t, fmt1(a, a.m_unexpected, tok_value(a, vals, t)))
+            } else {
+                p.nodes[0].first = root
+                r = pack(a, p.nodes, vals)
+            }
+        }
+    }
+    drop_ref(a, vals)
+    r
+}

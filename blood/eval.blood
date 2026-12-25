@@ -1,0 +1,622 @@
+/// The evaluator, and the loader that turns the original's dict nodes into a program.
+namespace jp
+
+/// What an evaluation needs. Every field is a borrowed object or address; 0 where there is none.
+///
+/// `dict_cls` 0 is the interpreter's default, `funcs` 0 the built-in functions, `me` an interpreter whose own methods
+/// decide (its nodes are evaluated one at a time) and `interp` the interpreter an expression reference belongs to.
+priv struct Run {
+    nodes: u64, vals: u64, prog: u64, dict_cls: u64, funcs: u64, me: u64, interp: u64, options: u64, limit: u64,
+}
+
+priv fn constant(a: Api, r: Run, val: u32) -> u64 needs { std.Unsafe } {
+    if val == 0 { a.none } else { titem(a, r.vals, (val - 1).to_u64()) }
+}
+
+/// Runs a program; `me` and `interp` as in `Run`.
+priv fn start(a: Api, prog: u64, dict_cls: u64, funcs: u64, me: u64, interp: u64, options: u64, v: u64) -> u64 needs { Py, std.Unsafe } {
+    let nodes = titem(a, prog, 0) + 32
+    let f = if funcs != 0 && ty(funcs) == a.c_functions { 0 } else { funcs }
+    let r = Run { nodes, vals: titem(a, prog, 1), prog, dict_cls, funcs: f, me, interp, options, limit: limit(a) }
+    let _ = own(a, prog)
+    let x = eval(a, r, node_at(nodes, 0).first, v, 4)
+    drop_ref(a, prog)
+    x
+}
+
+/// Runs a program for an interpreter object, with its settings.
+priv fn visit(a: Api, prog: u64, interp: u64, me: u64, v: u64) -> u64 needs { Py, std.Unsafe } {
+    // One node rarely needs the settings.
+    let kind = node_at(titem(a, prog, 0) + 32, 1).kind
+    if me != 0 && kind != FUNCTION && kind != MULTI_DICT { return start(a, prog, 0, 0, me, interp, 0, v) }
+    let cls = Py.o2(a.get_attr, interp, a.s_dict_cls_)
+    if cls == 0 { return 0 }
+    let funcs = Py.o2(a.get_attr, interp, a.s_functions)
+    let r = if funcs == 0 { 0 } else { start(a, prog, cls, funcs, me, interp, 0, v) }
+    drop_ref(a, cls)
+    drop_ref(a, funcs)
+    r
+}
+
+/// `ParsedResult.search`.
+priv fn search(a: Api, result: u64, v: u64, options: u64) -> u64 needs { Py, std.Unsafe } {
+    let prog = Py.o2(a.get_attr, result, a.s_prog)
+    if prog == 0 { return 0 }
+    if prog == a.none {
+        // Python code has the dict tree and may have changed it.
+        drop_ref(a, prog)
+        let tree = Py.o2(a.get_attr, result, a.s_parsed)
+        if tree == 0 { return 0 }
+        prog = load(a, tree, -1, 0)
+        if prog == 0 {
+            let interp = Py.o2(a.call1, a.c_interpreter, options)
+            let r = if interp == 0 { 0 } else { method(a, interp, a.s_visit, [tree, v]) }
+            drop_ref(a, interp)
+            drop_ref(a, tree)
+            return r
+        }
+        drop_ref(a, tree)
+    }
+    let r = 0u64
+    if options == a.none { r = start(a, prog, 0, 0, 0, 0, 0, v) } else {
+        let cls = Py.o2(a.get_attr, options, a.s_dict_cls)
+        let funcs = if cls == 0 { 0 } else { Py.o2(a.get_attr, options, a.s_custom) }
+        if funcs != 0 {
+            r = start(a, prog, if cls == a.none { 0 } else { cls }, if funcs == a.none { 0 } else { funcs }, 0, 0, options, v)
+        }
+        drop_ref(a, cls)
+        drop_ref(a, funcs)
+    }
+    drop_ref(a, prog)
+    r
+}
+
+/// Whether JMESPath counts a value as false; -1 for an exception.
+priv fn is_false(a: Api, v: u64) -> i32 needs { Py, std.Unsafe } {
+    let t = ty(v)
+    if t == a.t_dict { return if Py.o1(a.size, v) == 0 { 1 } else { 0 } }
+    if t == a.t_list { return if count(v) == 0 { 1 } else { 0 } }
+    if t == a.t_str { return if Py.o1(a.str_len, v) == 0 { 1 } else { 0 } }
+    if t == a.t_none || v == a.false_ { return 1 }
+    if t == a.t_int || t == a.t_float || t == a.t_bool { return 0 }
+    for x in [a.empty_str, a.empty_list, a.empty_dict] {
+        let r = Py.cmpb(a.cmp_bool, v, x, 2)
+        if r != 0 { return r }
+    }
+    0
+}
+/// The same, or what the interpreter object's own `name` method says.
+priv fn asks_false(a: Api, r: Run, v: u64) -> i32 needs { Py, std.Unsafe } {
+    if r.me == 0 { return is_false(a, v) }
+    truth(a, method(a, r.me, a.s_is_false, [v]))
+}
+/// The truth of an owned object; -1 for an exception.
+priv fn truth(a: Api, o: u64) -> i32 needs { Py } {
+    if o == 0 { return -1 }
+    let t = Py.i1(a.is_true, o)
+    drop_ref(a, o)
+    t
+}
+
+/// Whether a value is a number but not a boolean.
+priv fn is_number(a: Api, v: u64) -> i32 needs { Py, std.Unsafe } {
+    let t = ty(v)
+    if t == a.t_int || t == a.t_float { return 1 }
+    if t == a.t_dict || basic(a, t) { return 0 }
+    Py.i2(a.is_instance, v, a.number)
+}
+/// Whether a value is the number 0 or 1.
+priv fn is_bit(a: Api, v: u64) -> i32 needs { Py, std.Unsafe } {
+    let n = is_number(a, v)
+    if n != 1 { return n }
+    Py.i2(a.contains, a.zero_one, v)
+}
+/// `x == y`, except that 0 and 1 are not equal to the booleans.
+priv fn equals(a: Api, x: u64, y: u64) -> u64 needs { Py, std.Unsafe } {
+    let bx = ty(x) == a.t_bool
+    let by = ty(y) == a.t_bool
+    if bx != by {
+        let bit = is_bit(a, if bx { y } else { x })
+        if bit < 0 { return 0 }
+        if bit == 1 { return boolean(a, false) }
+    }
+    Py.cmp(a.cmp, x, y, 2)
+}
+priv fn comparable(a: Api, v: u64) -> i32 needs { Py, std.Unsafe } {
+    let n = is_number(a, v)
+    if n != 0 { return n }
+    is_a(a, v, a.t_str)
+}
+
+priv fn compare(a: Api, r: Run, nd: Node, x: u64, y: u64) -> u64 needs { Py, std.Unsafe } {
+    let ordered = nd.num > 1
+    if ordered {
+        let c = comparable(a, x)
+        if c == 1 { c = comparable(a, y) }
+        if c < 0 { return 0 }
+        if c == 0 { return none(a) }
+    }
+    if r.me != 0 {
+        let table = Py.o2(a.get_attr, r.me, a.s_cmp_func)
+        let f = if table == 0 { 0 } else { Py.o2(a.get_item, table, constant(a, r, nd.val)) }
+        let z = if f == 0 { 0 } else { Py.vcall(a.vcall, f, [x, y], 2, 0) }
+        drop_ref(a, table)
+        drop_ref(a, f)
+        return z
+    }
+    if !ordered {
+        let e = equals(a, x, y)
+        if e == 0 || nd.num == 0 { return e }
+        let t = truth(a, e)
+        return if t < 0 { 0 } else { boolean(a, t == 0) }
+    }
+    // Python numbers its operators <, <=, ==, !=, >, >=.
+    Py.cmp(a.cmp, x, y, if nd.num == 2 { 0 } else if nd.num == 3 { 4 } else if nd.num == 4 { 1 } else { 5 })
+}
+
+/// `v.name(args)`; `None` if there is no such attribute or it raises `AttributeError`.
+priv fn attempt(a: Api, v: u64, name: u64, args: [u64]) -> u64 needs { Py } {
+    let x = method(a, v, name, args)
+    if x == 0 && caught(a, a.e_attribute) { return none(a) }
+    x
+}
+
+priv fn field(a: Api, name: u64, v: u64) -> u64 needs { Py, std.Unsafe } {
+    let t = ty(v)
+    if t == a.t_dict {
+        let x = Py.o2(a.dict_get, v, name)
+        if x != 0 { return own(a, x) }
+        if failed(a) && !caught(a, a.e_attribute) { return 0 }
+        return none(a)
+    }
+    if basic(a, t) { return none(a) }
+    attempt(a, v, a.s_get, [name])
+}
+
+/// Evaluates a node for every item it is given and collects what is not null.
+priv fn collect(a: Api, r: Run, node: u32, out: u64, x: u64, d: u64) -> bool needs { Py, std.Unsafe } {
+    let y = eval(a, r, node, x, d + 2)
+    if y == 0 { return false }
+    if y == a.none {
+        drop_ref(a, y)
+        return true
+    }
+    put(a, out, y)
+}
+
+priv fn first_child(r: Run, nd: Node, n: u32) -> u32 needs { std.Unsafe } {
+    let c = nd.first
+    for _ in 0..n { c = node_at(r.nodes, c).next }
+    c
+}
+
+/// Finishes a list: gives it back if all went well.
+priv fn done(a: Api, out: u64, good: bool) -> u64 needs { Py } {
+    if good { return out }
+    drop_ref(a, out)
+    0
+}
+
+/// The value of a node for `v`, which the caller keeps alive.
+priv fn eval(a: Api, r: Run, i: u32, v: u64, d: u64) -> u64 needs { Py, std.Unsafe } {
+    let nd = node_at(r.nodes, i)
+    match nd.kind {
+        4 => return field(a, constant(a, r, nd.val), v)
+        1 | 7 => return own(a, v)
+        11 => return own(a, constant(a, r, nd.val))
+        8 => return eval_index(a, r, nd, v)
+        _ => {}
+    }
+    if d > r.limit { return too_deep(a) }
+    match nd.kind {
+        9 | 17 | 19 => {
+            let x = own(a, v)
+            let c = nd.first
+            while c != 0 && x != 0 {
+                let y = eval(a, r, c, x, d + 2)
+                drop_ref(a, x)
+                x = y
+                c = node_at(r.nodes, c).next
+            }
+            x
+        }
+        0 => {
+            let x = eval(a, r, nd.first, v, d + 2)
+            if x == 0 { return 0 }
+            let y = eval(a, r, first_child(r, nd, 1), v, d + 2)
+            let z = if y == 0 { 0 } else { compare(a, r, nd, x, y) }
+            drop_ref(a, x)
+            drop_ref(a, y)
+            z
+        }
+        5 | 18 => eval_projection(a, r, nd, v, d)
+        6 => eval_flatten(a, r, nd, v, d)
+        21 => eval_values(a, r, nd, v, d)
+        3 => eval_function(a, r, nd, v, d)
+        10 => eval(a, r, nd.first, v, d + 2)
+        12 => eval_dict(a, r, nd, v, d)
+        13 => {
+            if v == a.none { return none(a) }
+            let out = Py.o1(a.list_new, 0)
+            if out == 0 { return 0 }
+            let good = true
+            let c = nd.first
+            while c != 0 && good {
+                let x = eval(a, r, c, v, d + 2)
+                good = x != 0 && put(a, out, x)
+                c = node_at(r.nodes, c).next
+            }
+            done(a, out, good)
+        }
+        14 | 15 => {
+            let x = eval(a, r, nd.first, v, d + 2)
+            if x == 0 { return 0 }
+            let f = asks_false(a, r, x)
+            if f >= 0 && (f == 1) == (nd.kind == AND) { return x }
+            drop_ref(a, x)
+            if f < 0 { 0 } else { eval(a, r, first_child(r, nd, 1), v, d + 2) }
+        }
+        16 => {
+            let x = eval(a, r, nd.first, v, d + 2)
+            if x == 0 { return 0 }
+            let t = is_number(a, x)
+            if t == 1 { t = Py.cmpb(a.cmp_bool, x, a.zero, 2) }
+            // 0 counts as true.
+            if t == 0 { t = Py.i1(a.is_true, x) }
+            drop_ref(a, x)
+            if t < 0 { 0 } else { boolean(a, t == 0) }
+        }
+        2 => reference(a, r, nd.first)
+        20 => {
+            let l = is_a(a, v, a.t_list)
+            if l < 0 { return 0 }
+            if l == 0 { return none(a) }
+            let s = Py.o3(a.slice_new, constant(a, r, nd.val), constant(a, r, nd.first), constant(a, r, nd.last))
+            if s == 0 { return 0 }
+            let x = Py.o2(a.get_item, v, s)
+            drop_ref(a, s)
+            x
+        }
+        _ => method(a, r.me, a.s_visit, [constant(a, r, nd.val), v])
+    }
+}
+
+priv fn eval_index(a: Api, r: Run, nd: Node, v: u64) -> u64 needs { Py, std.Unsafe } {
+    if ty(v) == a.t_list && nd.n == 1 {
+        let n = count(v).to_i64()
+        let k = if nd.num < 0 { nd.num + n } else { nd.num }
+        return if k < 0 || k >= n { none(a) } else { own(a, item(v, k.to_u64())) }
+    }
+    let l = is_a(a, v, a.t_list)
+    if l < 0 { return 0 }
+    if l == 0 { return none(a) }
+    let x = Py.o2(a.get_item, v, constant(a, r, nd.val))
+    if x == 0 && caught(a, a.e_index) { return none(a) }
+    x
+}
+
+/// The items of a list, all of them or those that pass a filter.
+priv fn eval_projection(a: Api, r: Run, nd: Node, v: u64, d: u64) -> u64 needs { Py, std.Unsafe } {
+    let base = eval(a, r, nd.first, v, d + 2)
+    if base == 0 { return 0 }
+    let l = is_a(a, base, a.t_list)
+    if l != 1 {
+        drop_ref(a, base)
+        return if l < 0 { 0 } else { none(a) }
+    }
+    let body = first_child(r, nd, 1)
+    let cond = if nd.kind == FILTER { node_at(r.nodes, body).next } else { 0 }
+    let out = Py.o1(a.list_new, 0)
+    let good = out != 0
+    let it = iterate(a, base)
+    while good {
+        let x = advance(a, mut it)
+        if x == 0 { break }
+        let keep_it = true
+        if cond != 0 {
+            let c = eval(a, r, cond, x, d + 2)
+            if c == 0 { good = false } else {
+                let t = if r.me == 0 { is_false(a, c) } else { 1 - truth(a, method(a, r.me, a.s_is_true, [c])) }
+                drop_ref(a, c)
+                keep_it = t == 0
+                good = t == 0 || t == 1
+            }
+        }
+        if good && keep_it { good = collect(a, r, body, out, x, d) }
+        drop_ref(a, x)
+    }
+    good = finish(a, it) && good
+    drop_ref(a, base)
+    done(a, out, good)
+}
+
+priv fn eval_flatten(a: Api, r: Run, nd: Node, v: u64, d: u64) -> u64 needs { Py, std.Unsafe } {
+    let base = eval(a, r, nd.first, v, d + 2)
+    if base == 0 { return 0 }
+    let l = is_a(a, base, a.t_list)
+    if l != 1 {
+        drop_ref(a, base)
+        return if l < 0 { 0 } else { none(a) }
+    }
+    let out = Py.o1(a.list_new, 0)
+    let good = out != 0
+    let it = iterate(a, base)
+    while good {
+        let x = advance(a, mut it)
+        if x == 0 { break }
+        if ty(x) == a.t_list {
+            let k = 0u64
+            while good && k < count(x) {
+                good = Py.i2(a.list_append, out, item(x, k)) == 0
+                k += 1
+            }
+        } else {
+            let inner = is_a(a, x, a.t_list)
+            if inner == 1 {
+                let e = method(a, out, a.s_extend, [x])
+                good = e != 0
+                drop_ref(a, e)
+            } else { good = inner == 0 && Py.i2(a.list_append, out, x) == 0 }
+        }
+        drop_ref(a, x)
+    }
+    good = finish(a, it) && good
+    drop_ref(a, base)
+    done(a, out, good)
+}
+
+/// The values of an object.
+priv fn eval_values(a: Api, r: Run, nd: Node, v: u64, d: u64) -> u64 needs { Py, std.Unsafe } {
+    let base = eval(a, r, nd.first, v, d + 2)
+    if base == 0 { return 0 }
+    let body = first_child(r, nd, 1)
+    let t = ty(base)
+    if basic(a, t) {
+        drop_ref(a, base)
+        return none(a)
+    }
+    let out = Py.o1(a.list_new, 0)
+    if out == 0 { return 0 }
+    let good = true
+    if t == a.t_dict {
+        let size = Py.o1(a.size, base)
+        let pos = 0i64
+        let k = 0u64
+        let x = 0u64
+        while good && Py.next(a.dict_next, base, mut pos, mut k, mut x) == 1 {
+            let held = own(a, x)
+            good = collect(a, r, body, out, held, d)
+            drop_ref(a, held)
+            if good && Py.o1(a.size, base) != size {
+                let _ = raise(a, a.e_runtime, own(a, a.m_dict_changed))
+                good = false
+            }
+        }
+    } else {
+        let m = Py.o2(a.get_attr, base, a.s_values)
+        let values = if m == 0 { 0 } else { Py.o1(a.call0, m) }
+        drop_ref(a, m)
+        if values == 0 {
+            drop_ref(a, base)
+            drop_ref(a, out)
+            return if caught(a, a.e_attribute) { none(a) } else { 0 }
+        }
+        let it = iterate(a, values)
+        while good {
+            let y = advance(a, mut it)
+            if y == 0 { break }
+            good = collect(a, r, body, out, y, d)
+            drop_ref(a, y)
+        }
+        good = finish(a, it) && good
+        drop_ref(a, values)
+    }
+    drop_ref(a, base)
+    done(a, out, good)
+}
+
+priv fn eval_dict(a: Api, r: Run, nd: Node, v: u64, d: u64) -> u64 needs { Py, std.Unsafe } {
+    if v == a.none { return none(a) }
+    let cls = if r.dict_cls != 0 { own(a, r.dict_cls) } else { Py.o2(a.get_attr, a.c_interpreter, a.s_map_type) }
+    if cls == 0 { return 0 }
+    let out = if cls == a.t_dict { Py.o0(a.dict_new) } else { Py.o1(a.call0, cls) }
+    drop_ref(a, cls)
+    if out == 0 { return 0 }
+    let set = if ty(out) == a.t_dict { a.dict_set } else { a.set_item }
+    let good = true
+    let c = nd.first
+    while c != 0 && good {
+        let pair = node_at(r.nodes, c)
+        let own_pair = pair.kind == CALLBACK
+        let x = eval(a, r, if own_pair { c } else { pair.first }, v, d + 4)
+        let key = constant(a, r, pair.val)
+        // With a node in place of the pair, the key is still in its dict.
+        let named = if own_pair && x != 0 { Py.o2(a.get_item, key, a.s_value) } else { 0 }
+        good = x != 0 && (!own_pair || named != 0) && Py.i3(set, out, if own_pair { named } else { key }, x) == 0
+        drop_ref(a, named)
+        drop_ref(a, x)
+        c = pair.next
+    }
+    done(a, out, good)
+}
+
+/// The Python object for an expression reference, `&expr`.
+priv fn reference(a: Api, r: Run, body: u32) -> u64 needs { Py, std.Unsafe } {
+    let nd = node_at(r.nodes, body)
+    let tree = if nd.kind == CALLBACK { own(a, constant(a, r, nd.val)) } else { to_dict(a, r.prog, body) }
+    if tree == 0 { return 0 }
+    let interp = if r.interp != 0 { own(a, r.interp) }
+        else { Py.o2(a.call1, a.c_interpreter, if r.options == 0 { a.none } else { r.options }) }
+    let e = if interp == 0 { 0 } else { Py.vcall(a.vcall, a.c_expression, [tree, interp], 2, 0) }
+    drop_ref(a, tree)
+    drop_ref(a, interp)
+    e
+}
+
+priv fn eval_function(a: Api, r: Run, nd: Node, v: u64, d: u64) -> u64 needs { Py, std.Unsafe } {
+    let args = Py.o1(a.list_new, 0)
+    if args == 0 { return 0 }
+    // A reference that a built-in function takes stays a node: no Python object is needed.
+    let spot = if r.funcs == 0 && r.me == 0 { reference_spot(nd.num) } else { 9 }
+    let body = 0u32
+    let good = true
+    let c = nd.first
+    let k = 0u32
+    while c != 0 && good {
+        let child = node_at(r.nodes, c)
+        let x = 0u64
+        if k == spot && child.kind == EXPREF {
+            body = child.first
+            x = none(a)
+        } else { x = eval(a, r, c, v, d + 2) }
+        good = x != 0 && put(a, args, x)
+        c = child.next
+        k += 1
+    }
+    let out = 0u64
+    if good {
+        let name = constant(a, r, nd.val)
+        if r.funcs != 0 { out = method(a, r.funcs, a.s_call_function, [name, args]) }
+        else if nd.num < 0 { out = unknown_function(a, name) }
+        else if check_builtin(a, nd.num, args, body != 0) { out = builtin(a, r, nd.num, args, body, d + 3) }
+    }
+    drop_ref(a, args)
+    out
+}
+
+priv fn unknown_function(a: Api, name: u64) -> u64 needs { Py } { raise(a, a.x_unknown, fmt1(a, a.m_unknown_fn, name)) }
+
+/// Nodes and constants while a dict tree is read.
+priv struct Build { nodes: Vec<Node>, vals: u64, deep: bool, most: u64 }
+
+const LOAD_DEPTH: u64 = 1000
+const LOAD_NODES: u64 = 200_000
+
+/// A program from the original's dict nodes: the whole tree, or with `me` only one node of the given kind, whose
+/// children call the interpreter back. 0 if that fails; a Python exception is set only for one node.
+priv fn load(a: Api, node: u64, kind: i64, me: u64) -> u64 needs { Py, std.Unsafe } {
+    let vals = Py.o1(a.list_new, 0)
+    if vals == 0 { return 0 }
+    let b = Build { nodes: [], vals, deep: me == 0, most: std.num.min(LOAD_DEPTH, limit(a) / 4) }
+    b.nodes.push(Node { kind: IDENTITY, val: 0, first: 0, last: 0, next: 0, n: 0, num: 0 })
+    let root = load_node(a, mut b, node, kind, 0)
+    let r = 0u64
+    if root != 0 {
+        b.nodes[0].first = root
+        r = pack(a, b.nodes, vals)
+    } else if b.deep { Py.v0(a.err_clear) }
+    drop_ref(a, vals)
+    r
+}
+
+/// How many children the original looks at: a number, or 100 for all of them.
+priv fn arity(kind: u32) -> u64 {
+    match kind {
+        1 | 4 | 7 | 8 | 11 => 0
+        2 | 6 | 10 | 16 => 1
+        0 | 14 | 15 | 18 | 21 => 2
+        5 | 20 => 3
+        _ => 100
+    }
+}
+
+priv fn load_node(a: Api, mut b: Build, node: u64, forced: i64, depth: u64) -> u32 needs { Py, std.Unsafe } {
+    let kind = forced
+    if b.deep {
+        if ty(node) != a.t_dict || depth > b.most || b.nodes.len() > LOAD_NODES { return 0 }
+        let t = Py.o2(a.dict_get, node, a.s_type)
+        if t == 0 || ty(t) != a.t_str { return 0 }
+        let k = Py.o2(a.dict_get, a.kind_ids, t)
+        if k == 0 { return 0 }
+        kind = small(a, k) ?? 0
+    }
+    let nd = Node { kind: kind.to_u32(), val: 0, first: 0, last: 0, next: 0, n: 0, num: 0 }
+    let has_value = nd.kind == COMPARATOR || nd.kind == FUNCTION || nd.kind == FIELD || nd.kind == INDEX
+        || nd.kind == LITERAL || (nd.kind == KEY_VAL && b.deep)
+    if has_value {
+        nd.val = keep(a, b.vals, Py.o2(a.get_item, node, a.s_value))
+        if nd.val == 0 { return 0 }
+        let value = item(b.vals, (nd.val - 1).to_u64())
+        if nd.kind == INDEX {
+            if small(a, value) is .Some(x) {
+                nd.num = x
+                nd.n = 1
+            }
+        } else if nd.kind == FUNCTION { nd.num = function_number(a, value) }
+        else if nd.kind == COMPARATOR {
+            let c = Py.o2(a.get_item, a.cmp_ids, value)
+            if c == 0 { return 0 }
+            nd.num = small(a, c) ?? 0
+            drop_ref(a, c)
+        }
+    }
+    b.nodes.push(nd)
+    let me = (b.nodes.len() - 1).to_u32()
+    let want = arity(nd.kind)
+    if want == 0 { return me }
+    let children = Py.o2(a.get_item, node, a.s_children)
+    if children == 0 { return 0 }
+    if ty(children) != a.t_list {
+        let l = if b.deep { 0 } else { Py.o1(a.seq_list, children) }
+        drop_ref(a, children)
+        if l == 0 { return 0 }
+        children = l
+    }
+    let n = count(children)
+    let good = want == 100 || n >= want
+    if !good && !b.deep { let _ = raise(a, a.e_index, Py.text(a.str_new, "list index out of range", 23)) }
+    if nd.kind == SLICE {
+        // More than three children are too many arguments for a slice.
+        if n > 3 {
+            good = false
+            if !b.deep { let _ = raise(a, a.e_type, Py.text(a.str_new, "slice expected at most 3 arguments", 34)) }
+        }
+        if good {
+            b.nodes[me.to_u64()].val = keep(a, b.vals, own(a, item(children, 0)))
+            b.nodes[me.to_u64()].first = keep(a, b.vals, own(a, item(children, 1)))
+            b.nodes[me.to_u64()].last = keep(a, b.vals, own(a, item(children, 2)))
+        }
+        drop_ref(a, children)
+        return if good { me } else { 0 }
+    }
+    let i = 0u64
+    let last = 0u32
+    while good && i < n && (want == 100 || i < want) {
+        let x = item(children, i)
+        let c = 0u32
+        if b.deep { c = load_node(a, mut b, x, -1, depth + 1) } else {
+            let val = keep(a, b.vals, own(a, x))
+            b.nodes.push(Node { kind: CALLBACK, val, first: 0, last: 0, next: 0, n: 0, num: 0 })
+            c = (b.nodes.len() - 1).to_u32()
+        }
+        good = c != 0
+        if b.deep && good && nd.kind == MULTI_DICT && b.nodes[c.to_u64()].kind != KEY_VAL { good = false }
+        if good {
+            if last == 0 { b.nodes[me.to_u64()].first = c } else { b.nodes[last.to_u64()].next = c }
+            last = c
+            b.nodes[me.to_u64()].n += 1
+        }
+        i += 1
+    }
+    drop_ref(a, children)
+    if good { me } else { 0 }
+}
+
+/// `equals(x, y)`: JMESPath's `==`.
+@export("jp_equals")
+pub fn jp_equals(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        if n != 2 { return raise(a, a.e_type, own(a, a.m_args)) }
+        equals(a, args.read_at(0), args.read_at(1))
+    } }
+}
+
+/// `is_false(value)`.
+@export("jp_is_false")
+pub fn jp_is_false(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let f = is_false(a, args.read_at(0))
+        if f < 0 { 0 } else { boolean(a, f == 1) }
+    } }
+}
