@@ -1,0 +1,635 @@
+/// JMESPath for Python: helpers shared by the lexer, parser and evaluator.
+///
+/// Python passes its C API as a table of addresses that sits in the data of a `bytes` object, the `self` of every
+/// export. Objects are raw `PyObject *`. A function returns a new reference, or 0 with a Python exception set.
+/// The caller holds the GIL.
+namespace jp
+
+@repr(C)
+pub struct Api {
+    h0: u64, h1: u64, h2: u64, h3: u64,
+    incref: u64, decref: u64, err_occurred: u64, err_clear: u64, err_matches: u64, err_set: u64,
+    err_fetch: u64, err_norm: u64, err_warn: u64, get_limit: u64, get_attr: u64, set_attr: u64,
+    get_item: u64, set_item: u64, is_instance: u64, is_true: u64, cmp: u64, cmp_bool: u64,
+    size: u64, repr: u64, iter: u64, iter_next: u64, call0: u64, call1: u64,
+    vcall: u64, call: u64, contains: u64, seq_list: u64, type_new: u64, list_new: u64,
+    list_append: u64, list_tuple: u64, list_sort: u64, list_reverse: u64, tuple_new: u64, tuple_set: u64,
+    slice_new: u64, dict_new: u64, dict_get: u64, dict_set: u64, dict_del: u64, dict_next: u64,
+    dict_keys: u64, dict_values: u64, dict_update: u64, long_as: u64, long_from: u64, long_double: u64,
+    long_str: u64, float_as: u64, num_abs: u64, num_div: u64, num_long: u64, num_float: u64,
+    str_ucs4: u64, str_utf8: u64, str_len: u64, str_sub: u64, str_replace: u64, str_find: u64,
+    str_format: u64, str_concat: u64, str_of: u64, str_join: u64, str_tail: u64, str_new: u64,
+    str_append: u64, bytes_new: u64, mem_free: u64, cfunc: u64, c_memset: u64, thread_self: u64,
+    thread_top: u64, thread_size: u64, tup_items: u64, pull_def: u64, t_dict: u64, t_list: u64,
+    t_str: u64, t_int: u64, t_float: u64, t_bool: u64, t_none: u64, t_tuple: u64,
+    none: u64, true_: u64, false_: u64, not_impl: u64, zero: u64, zero_one: u64,
+    number: u64, empty_str: u64, empty_list: u64, empty_dict: u64, f_loads: u64, f_dumps: u64,
+    f_sum: u64, f_sorted: u64, f_reversed: u64, f_ceil: u64, f_floor: u64, kw_key: u64,
+    e_attribute: u64, e_index: u64, e_key: u64, e_value: u64, e_type: u64, e_recursion: u64,
+    e_runtime: u64, e_not_impl: u64, e_warning: u64, x_lexer: u64, x_parse: u64, x_incomplete: u64,
+    x_empty: u64, x_type: u64, x_arity: u64, x_variadic: u64, x_unknown: u64, kinds: u64,
+    kind_ids: u64, tok_types: u64, tok_vals: u64, cmp_names: u64, cmp_ids: u64, cmp_types: u64,
+    fn_names: u64, fn_ids: u64, fn_sigs: u64, type_masks: u64, types_map: u64, reverse_types: u64,
+    s_type: u64, s_children: u64, s_value: u64, s_start: u64, s_end: u64, s_get: u64,
+    s_values: u64, s_keys: u64, s_name: u64, s_visit: u64, s_expression: u64, s_set_expression: u64,
+    s_parsed: u64, s_prog: u64, s_dict_cls: u64, s_custom: u64, s_dict_cls_: u64, s_functions: u64,
+    s_call_function: u64, s_table: u64, s_function: u64, s_signature: u64, s_validate: u64, s_cmp_func: u64,
+    s_eq_ops: u64, s_is_true: u64, s_is_false: u64, s_map_type: u64, s_cache: u64, s_max_size: u64,
+    s_lstrip: u64, s_startswith: u64, s_endswith: u64, s_types: u64, s_variadic: u64, s_unknown: u64,
+    s_lines: u64, s_count: u64, s_visit_: u64, s_type_check: u64, s_type_check_single: u64, s_subtype_check: u64,
+    s_allowed: u64, s_convert: u64, s_update: u64, s_extend: u64, s_number: u64, s_string: u64,
+    s_boolean: u64, s_array: u64, s_object: u64, s_null: u64, s_colon: u64, s_bs_tick: u64,
+    s_tick: u64, s_bs_quote: u64, s_quote: u64, s_dquote: u64, s_dash: u64, s_dot_open: u64,
+    s_dot_close: u64, m_unknown_tok: u64, m_unknown_tok_q: u64, m_unknown_eq: u64, m_unclosed: u64, m_bad_token: u64,
+    m_deprecated: u64, m_invalid: u64, m_syntax: u64, m_unexpected: u64, m_expecting: u64, m_quoted_fn: u64,
+    m_bad_fn: u64, m_unknown_fn: u64, m_recursion: u64, m_dict_changed: u64, m_args: u64, m_dot_node: u64,
+    m_dot_edge: u64, m_two: u64, l_dot: u64, l_key: u64, l_num_str: u64, l_str_num: u64,
+    l_num: u64, l_str: u64, c_result: u64, c_parser: u64, c_expression: u64, c_interpreter: u64,
+    c_functions: u64,
+}
+
+priv extern service Py {
+    @indirect fn o0(fp: u64) -> u64;
+    @indirect fn o1(fp: u64, a: u64) -> u64;
+    @indirect fn o2(fp: u64, a: u64, b: u64) -> u64;
+    @indirect fn o3(fp: u64, a: u64, b: u64, c: u64) -> u64;
+    @indirect fn o4(fp: u64, a: u64, b: u64, c: u64, d: u64) -> u64;
+    @indirect fn i0(fp: u64) -> i32;
+    @indirect fn i1(fp: u64, a: u64) -> i32;
+    @indirect fn i2(fp: u64, a: u64, b: u64) -> i32;
+    @indirect fn i3(fp: u64, a: u64, b: u64, c: u64) -> i32;
+    @indirect fn v0(fp: u64);
+    @indirect fn v1(fp: u64, a: u64);
+    @indirect fn v2(fp: u64, a: u64, b: u64);
+    @indirect fn f1(fp: u64, a: u64) -> f64;
+    @indirect fn of(fp: u64, x: f64) -> u64;
+    @indirect fn cmp(fp: u64, a: u64, b: u64, op: i32) -> u64;
+    @indirect fn cmpb(fp: u64, a: u64, b: u64, op: i32) -> i32;
+    @indirect fn long_as(fp: u64, a: u64, mut over: i32) -> i64;
+    @indirect fn utf8(fp: u64, a: u64, mut n: i64) -> u64;
+    @indirect fn next(fp: u64, d: u64, mut pos: i64, mut k: u64, mut v: u64) -> i32;
+    @indirect fn vcall(fp: u64, f: u64, @ptr args: [u64], n: u64, kw: u64) -> u64;
+    @indirect fn errs(fp: u64, mut t: u64, mut v: u64, mut tb: u64);
+    @indirect fn tail(fp: u64, s: u64, sub: u64, from: i64, to: i64, dir: i32) -> i64;
+    @indirect fn nodes(fp: u64, @ptr p: [Node], n: u64) -> u64;
+    @indirect fn mark(fp: u64, mut p: u64, c: u64, n: u64) -> u64;
+    @indirect fn append(fp: u64, mut s: u64, more: u64);
+    @indirect fn words(fp: u64, @ptr p: [u64], n: u64) -> u64;
+    @indirect fn text(fp: u64, @ptr p: [u8], n: u64) -> u64;
+    @indirect fn from_text(fp: u64, s: u64, base: i32) -> u64;
+}
+
+/// One step of a compiled expression. Children are linked through `first` and `next`; `val` is 1 + the number of a
+/// constant. A slice keeps its three constants in `val`, `first` and `last`. Node 0 only points at the root.
+@repr(C) @derive(Copy)
+pub struct Node { kind: u32, val: u32, first: u32, last: u32, next: u32, n: u32, num: i64 }
+
+const COMPARATOR: u32 = 0
+const CURRENT: u32 = 1
+const EXPREF: u32 = 2
+const FUNCTION: u32 = 3
+const FIELD: u32 = 4
+const FILTER: u32 = 5
+const FLATTEN: u32 = 6
+const IDENTITY: u32 = 7
+const INDEX: u32 = 8
+const INDEX_EXPR: u32 = 9
+const KEY_VAL: u32 = 10
+const LITERAL: u32 = 11
+const MULTI_DICT: u32 = 12
+const MULTI_LIST: u32 = 13
+const OR: u32 = 14
+const AND: u32 = 15
+const NOT: u32 = 16
+const PIPE: u32 = 17
+const PROJECTION: u32 = 18
+const SUBEXPR: u32 = 19
+const SLICE: u32 = 20
+const VALUE_PROJ: u32 = 21
+/// A child that is evaluated by calling the Python interpreter object's `visit`.
+const CALLBACK: u32 = 22
+
+/// Most nested levels run on the native stack, whatever Python's recursion limit says.
+const MAX_DEPTH: u64 = 6000
+
+priv fn at(p: u64, i: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(p).read_at(i) }
+priv fn ty(o: u64) -> u64 needs { std.Unsafe } { at(o, 1) }
+/// Number of items of a list or tuple.
+priv fn count(o: u64) -> u64 needs { std.Unsafe } { at(o, 2) }
+priv fn item(l: u64, i: u64) -> u64 needs { std.Unsafe } { at(at(l, 3), i) }
+priv fn titem(a: Api, t: u64, i: u64) -> u64 needs { std.Unsafe } { at(t + a.tup_items, i) }
+
+priv fn own(a: Api, o: u64) -> u64 needs { Py } {
+    Py.v1(a.incref, o)
+    o
+}
+priv fn drop_ref(a: Api, o: u64) needs { Py } { if o != 0 { Py.v1(a.decref, o) } }
+priv fn none(a: Api) -> u64 needs { Py } { own(a, a.none) }
+priv fn boolean(a: Api, b: bool) -> u64 needs { Py } { own(a, if b { a.true_ } else { a.false_ }) }
+priv fn failed(a: Api) -> bool needs { Py } { Py.o0(a.err_occurred) != 0 }
+/// Clears the current exception if it is a `cls`.
+priv fn caught(a: Api, cls: u64) -> bool needs { Py } {
+    if Py.i1(a.err_matches, cls) != 1 { return false }
+    Py.v0(a.err_clear)
+    true
+}
+/// Raises `cls(msg)`; takes over the message.
+priv fn raise(a: Api, cls: u64, msg: u64) -> u64 needs { Py } {
+    if msg != 0 {
+        Py.v2(a.err_set, cls, msg)
+        drop_ref(a, msg)
+    }
+    0
+}
+priv fn too_deep(a: Api) -> u64 needs { Py } { raise(a, a.e_recursion, own(a, a.m_recursion)) }
+/// Raises an exception object and takes it over.
+priv fn throw(a: Api, exc: u64) -> u64 needs { Py, std.Unsafe } {
+    if exc != 0 {
+        Py.v2(a.err_set, ty(exc), exc)
+        drop_ref(a, exc)
+    }
+    0
+}
+/// How deep an evaluation or a parse may go: Python's recursion limit, or less if the thread's stack is small.
+priv fn limit(a: Api) -> u64 needs { Py } {
+    let n = Py.i0(a.get_limit).to_i64()
+    let most = if n <= 0 { MAX_DEPTH } else { std.num.min(n.to_u64(), MAX_DEPTH) }
+    // `memset` of no bytes gives back its argument, the address of a local variable.
+    let here = Py.mark(a.c_memset, mut most, 0, 0)
+    let me = Py.o0(a.thread_self)
+    let end = Py.o1(a.thread_top, me) - Py.o1(a.thread_size, me)
+    let room = if here > end { here - end } else { 0 }
+    if room < STACK_RESERVE { return 0 }
+    std.num.min(most, (room - STACK_RESERVE) / STACK_PER_FRAME)
+}
+/// Stack left for what Python does at the deepest point, and the measured need of half a level, rounded up.
+const STACK_RESERVE: u64 = 100_000
+const STACK_PER_FRAME: u64 = 256
+
+priv fn int(a: Api, n: u64) -> u64 needs { Py } { Py.o1(a.long_from, n) }
+/// The value of an exact `int`, if it fits.
+priv fn small(a: Api, o: u64) -> Option<i64> needs { Py, std.Unsafe } {
+    if ty(o) != a.t_int { return .None }
+    let over = 0i32
+    let v = Py.long_as(a.long_as, o, mut over)
+    if over != 0 { .None } else { .Some(v) }
+}
+/// Appends an owned object to a list and gives up the reference.
+priv fn put(a: Api, l: u64, o: u64) -> bool needs { Py } {
+    let r = Py.i2(a.list_append, l, o)
+    Py.v1(a.decref, o)
+    r == 0
+}
+priv fn tuple1(a: Api, x: u64) -> u64 needs { Py } {
+    let t = Py.o1(a.tuple_new, 1)
+    if t != 0 { let _ = Py.i3(a.tuple_set, t, 0, own(a, x)) }
+    t
+}
+priv fn tuple2(a: Api, x: u64, y: u64) -> u64 needs { Py } {
+    let t = Py.o1(a.tuple_new, 2)
+    if t != 0 {
+        let _ = Py.i3(a.tuple_set, t, 0, own(a, x))
+        let _ = Py.i3(a.tuple_set, t, 1, own(a, y))
+    }
+    t
+}
+priv fn format(a: Api, f: u64, args: u64) -> u64 needs { Py } {
+    if args == 0 { return 0 }
+    let r = Py.o2(a.str_format, f, args)
+    drop_ref(a, args)
+    r
+}
+priv fn fmt1(a: Api, f: u64, x: u64) -> u64 needs { Py } { format(a, f, tuple1(a, x)) }
+priv fn fmt2(a: Api, f: u64, x: u64, y: u64) -> u64 needs { Py } { format(a, f, tuple2(a, x, y)) }
+
+/// `o.name(args)`.
+priv fn method(a: Api, o: u64, name: u64, args: [u64]) -> u64 needs { Py } {
+    let m = Py.o2(a.get_attr, o, name)
+    if m == 0 { return 0 }
+    let r = Py.vcall(a.vcall, m, args, args.len(), 0)
+    drop_ref(a, m)
+    r
+}
+priv fn method0(a: Api, o: u64, name: u64) -> u64 needs { Py } {
+    let m = Py.o2(a.get_attr, o, name)
+    if m == 0 { return 0 }
+    let r = Py.o1(a.call0, m)
+    drop_ref(a, m)
+    r
+}
+
+/// A built-in type without attributes such as `get` or `values`, whose comparisons have no surprises.
+priv fn basic(a: Api, t: u64) -> bool {
+    t == a.t_str || t == a.t_int || t == a.t_float || t == a.t_list || t == a.t_none || t == a.t_bool
+}
+/// `isinstance(o, cls)` for a built-in class; -1 for an exception.
+priv fn is_a(a: Api, o: u64, cls: u64) -> i32 needs { Py, std.Unsafe } {
+    let t = ty(o)
+    if t == cls { return 1 }
+    if t == a.t_dict || (basic(a, t) && t != a.t_bool) { return 0 }
+    Py.i2(a.is_instance, o, cls)
+}
+
+/// Goes through a list the way `for x in list` does.
+priv struct Iter { list: u64, iter: u64, i: u64 }
+priv fn iterate(a: Api, l: u64) -> Iter needs { Py, std.Unsafe } {
+    if ty(l) == a.t_list { return Iter { list: l, iter: 0, i: 0 } }
+    Iter { list: 0, iter: Py.o1(a.iter, l), i: 0 }
+}
+/// The next item as a new reference; 0 at the end or after an exception (see `finish`).
+priv fn advance(a: Api, mut it: Iter) -> u64 needs { Py, std.Unsafe } {
+    if it.list != 0 {
+        if it.i >= count(it.list) { return 0 }
+        it.i += 1
+        return own(a, item(it.list, it.i - 1))
+    }
+    if it.iter == 0 { return 0 }
+    Py.o1(a.iter_next, it.iter)
+}
+/// Whether the loop ended without an exception.
+priv fn finish(a: Api, it: Iter) -> bool needs { Py } {
+    if it.list != 0 { return true }
+    if it.iter == 0 { return false }
+    drop_ref(a, it.iter)
+    !failed(a)
+}
+
+/// The node dict of the original's AST, with its keys in the original's order. Takes over `children`.
+priv fn node_dict(a: Api, kind: u32, children: u64, value: u64) -> u64 needs { Py, std.Unsafe } {
+    if children == 0 { return 0 }
+    let d = Py.o0(a.dict_new)
+    if d == 0 { return 0 }
+    let _ = Py.i3(a.dict_set, d, a.s_type, titem(a, a.kinds, kind.to_u64()))
+    let first = kind == INDEX || kind == LITERAL
+    if first { let _ = Py.i3(a.dict_set, d, a.s_value, value) }
+    let _ = Py.i3(a.dict_set, d, a.s_children, children)
+    if !first && value != 0 { let _ = Py.i3(a.dict_set, d, a.s_value, value) }
+    drop_ref(a, children)
+    d
+}
+
+/// The program tuple `(nodes, constants)`.
+priv fn pack(a: Api, nodes: Vec<Node>, vals: u64) -> u64 needs { Py } {
+    let b = Py.nodes(a.bytes_new, nodes, nodes.len() * std.mem.size_of<Node>())
+    let t = Py.o1(a.list_tuple, vals)
+    let r = if b != 0 && t != 0 { tuple2(a, b, t) } else { 0 }
+    drop_ref(a, b)
+    drop_ref(a, t)
+    r
+}
+priv fn node_at(nodes: u64, i: u32) -> Node needs { std.Unsafe } { std.ffi.Ptr.from_raw<Node>(nodes).read_at(i.to_u64()) }
+
+/// Builds the dict tree of a program. Works in two passes over the nodes, so the depth does not matter.
+priv fn to_dict(a: Api, prog: u64, root: u32) -> u64 needs { Py, std.Unsafe } {
+    let code = titem(a, prog, 0)
+    let vals = titem(a, prog, 1)
+    let nodes = code + 32
+    let n = (count(code) / std.mem.size_of<Node>()).to_u32()
+    // The dict of every node, and its list of children.
+    let dicts: Vec<u64> = Vec.with_capacity(n.to_u64())
+    let lists: Vec<u64> = Vec.with_capacity(n.to_u64())
+    let good = true
+    for i in 0..n {
+        let nd = node_at(nodes, i)
+        let l = Py.o1(a.list_new, 0)
+        if l == 0 { good = false; dicts.push(0); lists.push(0); continue }
+        if nd.kind == SLICE {
+            for c in [nd.val, nd.first, nd.last] {
+                let _ = Py.i2(a.list_append, l, if c == 0 { a.none } else { titem(a, vals, (c - 1).to_u64()) })
+            }
+        }
+        let v = if nd.kind == COMPARATOR { titem(a, a.cmp_names, nd.num.to_u64()) }
+            else if nd.kind == SLICE || nd.val == 0 { 0 }
+            else { titem(a, vals, (nd.val - 1).to_u64()) }
+        let d = node_dict(a, nd.kind, l, v)
+        if d == 0 { good = false }
+        dicts.push(d)
+        lists.push(l)
+    }
+    if good {
+        for i in 1..n {
+            let nd = node_at(nodes, i)
+            if nd.kind == SLICE { continue }
+            let c = nd.first
+            while c != 0 {
+                let _ = Py.i2(a.list_append, lists[i.to_u64()], dicts[c.to_u64()])
+                c = node_at(nodes, c).next
+            }
+        }
+    }
+    let r = if good { own(a, dicts[root.to_u64()]) } else { 0 }
+    for d in dicts { drop_ref(a, d) }
+    r
+}
+
+/// `Lexer.tokenize`: `(tokens, exception or None)`.
+@export("jp_tokenize")
+pub fn jp_tokenize(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let out = Py.o1(a.list_new, 0)
+        let vals = Py.o1(a.list_new, 0)
+        if out == 0 || vals == 0 { return 0 }
+        let toks: Vec<Tok> = []
+        let good = lex(a, args.read_at(0), 0, vals, mut toks)
+        let exc = 0u64
+        if !good {
+            let t = 0u64
+            let tb = 0u64
+            Py.errs(a.err_fetch, mut t, mut exc, mut tb)
+            Py.errs(a.err_norm, mut t, mut exc, mut tb)
+            drop_ref(a, t)
+            drop_ref(a, tb)
+        }
+        for t in toks {
+            let d = Py.o0(a.dict_new)
+            let s = int(a, t.start)
+            let e = int(a, t.end)
+            let _ = Py.i3(a.dict_set, d, a.s_type, titem(a, a.tok_types, t.ty.to_u64()))
+            let _ = Py.i3(a.dict_set, d, a.s_value, tok_value(a, vals, t))
+            let _ = Py.i3(a.dict_set, d, a.s_start, s)
+            let _ = Py.i3(a.dict_set, d, a.s_end, e)
+            drop_ref(a, s)
+            drop_ref(a, e)
+            let _ = put(a, out, d)
+        }
+        let r = tuple2(a, out, if exc == 0 { a.none } else { exc })
+        drop_ref(a, out)
+        drop_ref(a, vals)
+        drop_ref(a, exc)
+        r
+    } }
+}
+
+/// The compiled expression from the cache, or a new one: `Parser.parse`.
+priv fn parsed(a: Api, expr: u64, cache: u64, most: u64) -> u64 needs { Py, std.Unsafe } {
+    let exact = ty(cache) == a.t_dict
+    if exact {
+        let hit = Py.o2(a.dict_get, cache, expr)
+        if hit != 0 { return own(a, hit) }
+        if failed(a) { return 0 }
+    } else {
+        let hit = Py.o2(a.get_item, cache, expr)
+        if hit != 0 { return hit }
+        if !caught(a, a.e_key) { return 0 }
+    }
+    let prog = compile(a, expr)
+    if prog == 0 { return 0 }
+    let r = Py.o3(a.type_new, a.c_result, 0, 0)
+    if r != 0 {
+        let _ = Py.i3(a.set_attr, r, a.s_expression, expr)
+        let _ = Py.i3(a.set_attr, r, a.s_prog, prog)
+    }
+    drop_ref(a, prog)
+    if r == 0 { return 0 }
+    if exact {
+        let size = Py.o1(a.size, cache).to_i64()
+        if (small(a, most) ?? std.i64.MAX) <= size {
+            // The oldest entry makes room; without room the result is not kept.
+            let pos = 0i64
+            let k = 0u64
+            let v = 0u64
+            if Py.next(a.dict_next, cache, mut pos, mut k, mut v) != 1 { return r }
+            let _ = own(a, k)
+            let gone = Py.i2(a.dict_del, cache, k)
+            drop_ref(a, k)
+            if gone != 0 {
+                if caught(a, a.e_key) { return r }
+                drop_ref(a, r)
+                return 0
+            }
+        }
+    }
+    if Py.i3(a.set_item, cache, expr, r) != 0 {
+        drop_ref(a, r)
+        return 0
+    }
+    r
+}
+
+/// `parse(expression, cache, max_size)`.
+@export("jp_parse")
+pub fn jp_parse(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        parsed(a, args.read_at(0), args.read_at(1), args.read_at(2))
+    } }
+}
+
+/// `search(expression, data, options)`.
+@export("jp_search")
+pub fn jp_search(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let cache = Py.o2(a.get_attr, a.c_parser, a.s_cache)
+        if cache == 0 { return 0 }
+        let most = Py.o2(a.get_attr, a.c_parser, a.s_max_size)
+        if most == 0 { return 0 }
+        let p = parsed(a, args.read_at(0), cache, most)
+        drop_ref(a, cache)
+        drop_ref(a, most)
+        if p == 0 { return 0 }
+        let r = search(a, p, args.read_at(1), args.read_at(2))
+        drop_ref(a, p)
+        r
+    } }
+}
+
+/// `run(parsed_result, data, options)`.
+@export("jp_run")
+pub fn jp_run(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        search(a, args.read_at(0), args.read_at(1), args.read_at(2))
+    } }
+}
+
+/// `ast(program)`: the dict tree.
+@export("jp_ast")
+pub fn jp_ast(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let prog = args.read_at(0)
+        to_dict(a, prog, node_at(titem(a, prog, 0) + 32, 0).first)
+    } }
+}
+
+/// `node(kind number, children, value)`; the value is left out for a kind that has none.
+@export("jp_node")
+pub fn jp_node(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let kind = small(a, args.read_at(0)) ?? 0
+        node_dict(a, kind.to_u32(), own(a, args.read_at(1)), if n > 2 { args.read_at(2) } else { 0 })
+    } }
+}
+
+/// `visit(interpreter, node, value)`: a whole dict tree. `NotImplemented` if it has nodes the original would only
+/// stumble over when it got there; the caller then goes node by node.
+@export("jp_visit")
+pub fn jp_visit(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let me = args.read_at(0)
+        let prog = load(a, args.read_at(1), -1, 0)
+        if prog == 0 { return own(a, a.not_impl) }
+        let r = visit(a, prog, me, 0, args.read_at(2))
+        drop_ref(a, prog)
+        r
+    } }
+}
+
+/// `step(interpreter, kind number, node, value)`: one node; its children go through `interpreter.visit`.
+@export("jp_step")
+pub fn jp_step(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let me = args.read_at(0)
+        let kind = (small(a, args.read_at(1)) ?? 0).to_u32()
+        let node = args.read_at(2)
+        let v = args.read_at(3)
+        // The kinds that need no program.
+        if kind == CURRENT || kind == IDENTITY || (v == a.none && (kind == FIELD || kind == MULTI_DICT || kind == MULTI_LIST)) {
+            return own(a, v)
+        }
+        if kind == FIELD && basic(a, ty(v)) { return none(a) }
+        if kind == LITERAL { return Py.o2(a.get_item, node, a.s_value) }
+        if kind == FIELD {
+            let name = Py.o2(a.get_item, node, a.s_value)
+            let x = if name == 0 { 0 } else { field(a, name, v) }
+            drop_ref(a, name)
+            return x
+        }
+        if kind == SUBEXPR || kind == PIPE || kind == INDEX_EXPR { return chain(a, me, node, v) }
+        let prog = load(a, node, kind.to_i64(), me)
+        if prog == 0 { return 0 }
+        let r = visit(a, prog, me, me, v)
+        drop_ref(a, prog)
+        r
+    } }
+}
+
+/// Hands a value from child to child through `interpreter.visit`.
+priv fn chain(a: Api, me: u64, node: u64, v: u64) -> u64 needs { Py, std.Unsafe } {
+    if limit(a) == 0 { return too_deep(a) }
+    let children = Py.o2(a.get_item, node, a.s_children)
+    if children == 0 { return 0 }
+    let x = own(a, v)
+    let it = iterate(a, children)
+    while x != 0 {
+        let c = advance(a, mut it)
+        if c == 0 { break }
+        let y = method(a, me, a.s_visit, [c, x])
+        drop_ref(a, c)
+        drop_ref(a, x)
+        x = y
+    }
+    let good = finish(a, it) && x != 0
+    drop_ref(a, children)
+    done(a, x, good)
+}
+
+/// `builtin(functions, number, args tuple)`: a built-in function without checks of the argument types.
+@export("jp_builtin")
+pub fn jp_builtin(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let list = Py.o1(a.seq_list, args.read_at(2))
+        if list == 0 { return 0 }
+        let id = small(a, args.read_at(1)) ?? 0
+        let run = Run { nodes: 0, vals: 0, prog: 0, dict_cls: 0, funcs: args.read_at(0), me: 0, interp: 0, options: 0, limit: limit(a) }
+        let r = builtin(a, run, id, list, 0, 0)
+        drop_ref(a, list)
+        r
+    } }
+}
+
+/// `dot_visit(renderer, node)` and `dot(renderer, node, name)`: Graphviz text.
+@export("jp_dot_visit")
+pub fn jp_dot_visit(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let me = args.read_at(0)
+        let node = args.read_at(1)
+        let lines = Py.o2(a.get_attr, me, a.s_lines)
+        if lines == 0 { return 0 }
+        let good = put(a, lines, own(a, a.s_dot_open))
+        let name = if good { dot_name(a, me, node) } else { 0 }
+        let r = 0u64
+        if name != 0 { r = method(a, me, a.s_visit_, [node, name]) }
+        drop_ref(a, name)
+        if r != 0 {
+            drop_ref(a, r)
+            let _ = put(a, lines, own(a, a.s_dot_close))
+            let nl = Py.text(a.str_new, "\n", 1)
+            r = Py.o2(a.str_join, nl, lines)
+            drop_ref(a, nl)
+        }
+        drop_ref(a, lines)
+        r
+    } }
+}
+
+/// The node's type and a running number.
+priv fn dot_name(a: Api, me: u64, node: u64) -> u64 needs { Py } {
+    let t = Py.o2(a.get_item, node, a.s_type)
+    if t == 0 { return 0 }
+    let c = Py.o2(a.get_attr, me, a.s_count)
+    let name = if c == 0 { 0 } else { fmt2(a, a.m_two, t, c) }
+    drop_ref(a, t)
+    if name != 0 {
+        let over = 0i32
+        let next = int(a, (Py.long_as(a.long_as, c, mut over) + 1).to_u64())
+        let _ = Py.i3(a.set_attr, me, a.s_count, next)
+        drop_ref(a, next)
+    }
+    drop_ref(a, c)
+    name
+}
+
+@export("jp_dot")
+pub fn jp_dot(a: Api, args: std.ffi.Ptr<u64>, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { Py } {
+        let _ = n
+        let me = args.read_at(0)
+        let node = args.read_at(1)
+        let name = args.read_at(2)
+        let lines = Py.o2(a.get_attr, me, a.s_lines)
+        if lines == 0 { return 0 }
+        let t = Py.o2(a.get_item, node, a.s_type)
+        let v = if t == 0 { 0 } else { method(a, node, a.s_get, [a.s_value, a.empty_str]) }
+        let good = false
+        if v != 0 {
+            let args3 = Py.o1(a.tuple_new, 3)
+            let _ = Py.i3(a.tuple_set, args3, 0, own(a, name))
+            let _ = Py.i3(a.tuple_set, args3, 1, own(a, t))
+            let _ = Py.i3(a.tuple_set, args3, 2, own(a, v))
+            let line = format(a, a.m_dot_node, args3)
+            good = line != 0 && put(a, lines, line)
+        }
+        drop_ref(a, t)
+        drop_ref(a, v)
+        let kids = if good { method(a, node, a.s_get, [a.s_children, a.empty_list]) } else { 0 }
+        good = false
+        if kids != 0 {
+            let it = iterate(a, kids)
+            good = true
+            loop {
+                let c = advance(a, mut it)
+                if c == 0 { break }
+                let child = dot_name(a, me, c)
+                let line = if child == 0 { 0 } else { fmt2(a, a.m_dot_edge, name, child) }
+                let r = 0u64
+                if line != 0 && put(a, lines, line) { r = method(a, me, a.s_visit_, [c, child]) }
+                good = r != 0
+                drop_ref(a, r)
+                drop_ref(a, child)
+                drop_ref(a, c)
+                if !good { break }
+            }
+            good = finish(a, it) && good
+            drop_ref(a, kids)
+        }
+        drop_ref(a, lines)
+        if good { none(a) } else { 0 }
+    } }
+}

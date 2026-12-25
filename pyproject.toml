@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jmespath-blood"
+version = "1.1.0"
+description = "JMESPath with the lexer, parser and evaluator written in Blood; same API as jmespath 1.1.0"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = ["jmespath_blood"]
+script-files = ["jp.py"]
+
+[tool.setuptools.package-data]
+jmespath_blood = ["libjp.dylib"]
