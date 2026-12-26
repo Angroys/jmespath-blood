@@ -1,12 +1,13 @@
-# jmespath-blood
+# jmespath-blood: a jmespath.py alternative in Blood for querying JSON in Python
 
-[jmespath](https://github.com/jmespath/jmespath.py) 1.1.0 for Python, with the lexer, parser and evaluator written in
-Blood. The package is `jmespath_blood` and has the original's modules, names, results and errors:
+jmespath-blood is an independent rewrite of [jmespath](https://github.com/jmespath/jmespath.py) 1.1.0 for Python, with the lexer, parser, and evaluator written in [Blood](https://github.com/anomalyco/blood). It lets Python code query JSON-like structures through `import jmespath` or `jmespath_blood` with the original's modules, names, results, and errors. It is not affiliated with the original project and only supports macOS 15 or later on Apple silicon with 64-bit CPython 3.11 or later with the GIL.
 
 ```python
 import jmespath_blood as jmespath
 jmespath.search("people[?age > `30`].name", data)
 ```
+
+Part of [Mac on Blood](https://github.com/Angroys/mac-on-blood), a collection of open source tools and Python libraries rebuilt in Blood.
 
 ## Install
 
@@ -79,6 +80,20 @@ called, as the original does. The files in `jmespath_blood/` define the classes 
 
 Peak memory of a process that runs the 20,000-record cases: 45.4 MB with the original, 46.0 MB with Blood (medians of 7;
 `mem.py`).
+
+## Questions
+
+### Can jmespath-blood replace jmespath.py in Python applications?
+
+On macOS 15 or later with Apple silicon and 64-bit CPython 3.11 or later with the GIL, it passes the original suite with 998 passed and 1 skipped and matches 139,578 of 139,578 compliance checks. It cannot replace jmespath.py on Linux, Windows, CPython 3.9 or 3.10, PyPy, or free-threaded Python, where importing it raises `ImportError`. Code that overrides internal `Parser`, `Lexer`, or `visitor._equals` methods, mutates `TreeInterpreter.COMPARATOR_FUNC` or `Functions` at run time, or needs more than about 3,000 recursion levels is also unsupported.
+
+### How does jmespath-blood compare in speed and memory to jmespath.py?
+
+In benchmarks measured by this project on Apple silicon with CPython 3.12, filtering and reshaping 20,000 records took 2.4888 ms versus 42.1145 ms for the original, and `people[*].name` on 20,000 records took 0.6843 ms versus 3.7802 ms. A small `TreeInterpreter` subclass ran at nearly the same speed, 0.0255 ms versus 0.0257 ms. Peak memory on the 20,000-record cases measured by this project was 46.0 MB compared to 45.4 MB for the original.
+
+### How does jmespath-blood interact with Python objects compared to jmespath.py?
+
+The Blood code reads and creates Python objects directly through CPython's C API using addresses passed over ctypes, while calling Python's own `sort`, `sum`, number parsing, and `json` module for unusual JSON as the original does. You can bypass it for a single run with `BLOOD_OFF=jmespath` or restore the original package with `pip uninstall jmespath-blood`.
 
 ## Licence
 
